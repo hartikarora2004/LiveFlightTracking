@@ -105,17 +105,60 @@
     font-size: 12px; color: var(--muted); pointer-events: none; }
   .maplibregl-popup-content { background: var(--panel); color: var(--text); padding: 6px 10px; border: 1px solid var(--line); }
   .maplibregl-popup-tip { display: none; }
+  /* map key: a collapsible section */
+  details.legend summary { cursor: pointer; color: var(--muted); list-style: none; padding: 2px 0; }
+  details.legend summary::-webkit-details-marker { display: none; }
+  details.legend summary::before { content: "▸ "; }
+  details.legend[open] summary::before { content: "▾ "; }
+  /* desktop: when a plane is selected, give its details most of the sidebar */
+  body.sel #detail { max-height: 78%; }
+  .handle { display: none; }
+  /* closable panel */
+  .titlebar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hidebtn { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px;
+    width: 28px; height: 28px; cursor: pointer; font: 14px system-ui; flex: none; }
+  .hidebtn:hover { color: var(--text); }
+  #showPanel { display: none; }
+  body.closed #side { display: none; }
+  body.closed #showPanel { display: inline-block; }
+
+  /* ---------- phones: full-screen map + draggable bottom sheet ---------- */
   @media (max-width: 760px) {
-    #app { flex-direction: column-reverse; }
-    #side { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); }
+    html, body { overflow: hidden; overscroll-behavior: none; }
+    #app { display: block; }
+    #mapWrap { position: fixed; inset: 0; }
+    #side { position: fixed; left: 0; right: 0; bottom: 0; width: auto; z-index: 5;
+      height: 168px; border-right: 0; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0;
+      box-shadow: 0 -8px 24px rgba(0,0,0,.35); transition: height .25s ease; padding-bottom: env(safe-area-inset-bottom); }
+    #side.dragging { transition: none; }
+    #side.s-half { height: 52vh; height: 52dvh; }
+    #side.s-full { height: 90vh; height: 90dvh; }
+    .handle { display: flex; justify-content: center; padding: 8px 0 2px; cursor: grab; touch-action: none; flex: none; }
+    .handle span { width: 42px; height: 5px; border-radius: 3px; background: #3a4658; }
+    header { padding: 2px 14px 8px; touch-action: none; }
+    h1 { font-size: 15px; }
+    input[type=search] { font-size: 16px; padding: 9px 10px; }   /* 16px stops iPhone zooming in */
+    .row { padding: 11px 14px; }
+    .hint { display: none; }
+    .mapbtns { top: 10px; left: 10px; }
+    .mapbtns button { padding: 8px 11px; font-size: 13px; }
+    .maplibregl-ctrl-scale { display: none; }
+    /* a selected plane takes over the sheet */
+    body.sel #side .tabs, body.sel #side .list, body.sel #side details.legend { display: none; }
+    body.sel #detail { display: block; flex: 1; max-height: none; min-height: 0; border-top: 0; }
+    .d-head h2 { font-size: 19px; }
+    .btns button { padding: 8px 12px; }
+    details.legend { max-height: 40vh; overflow-y: auto; }
   }
 </style>
 </head>
 <body>
 <div id="app">
   <aside id="side">
-    <header>
-      <h1>✈ India Live Flight Tracker</h1>
+    <div class="handle" id="handle" title="Drag or tap to resize"><span></span></div>
+    <header id="sheetHead">
+      <div class="titlebar"><h1>✈ India Live Flight Tracker</h1>
+        <button class="hidebtn" id="hidePanel" title="Hide this panel">✕</button></div>
       <div class="stats"><span class="dot" id="dot"></span><span id="statText">Connecting…</span></div>
       <input type="search" id="search" placeholder="Search flight, registration or type (e.g. IGO, VT-, B788)">
     </header>
@@ -125,7 +168,8 @@
     </div>
     <div class="list" id="list"></div>
     <div id="detail"></div>
-    <div class="legend">
+    <details class="legend" id="legend" open>
+      <summary>Map key &amp; data sources</summary>
       Altitude (feet)
       <div class="grad"></div>
       <div class="ticks"><span>0</span><span>10k</span><span>20k</span><span>30k</span><span>40k+</span></div>
@@ -136,11 +180,12 @@
       Live data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> ·
       Routes &amp; aircraft: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a> ·
       Map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>
-    </div>
+    </details>
   </aside>
   <div id="mapWrap">
     <div id="map"></div>
     <div class="mapbtns">
+      <button id="showPanel" title="Show the side panel">☰ Panel</button>
       <button id="btn3d" class="on" title="Tilt the map to see buildings and planes in 3D">3D view</button>
       <button id="btnIndia">All India</button>
     </div>
@@ -312,9 +357,15 @@ const map = new maplibregl.Map({
   container: "map",
   style: "https://tiles.openfreemap.org/styles/liberty",
   center: [80, 22.5], zoom: 4.2, pitch: 0, maxPitch: 78,
-  attributionControl: { compact: true },
+  attributionControl: false,
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+// on phones the bottom sheet covers the bottom corners, so the map credits go top-right
+map.addControl(new maplibregl.AttributionControl({ compact: true }),
+  window.matchMedia("(max-width: 760px)").matches ? "top-right" : "bottom-right");
+// start the credits collapsed to the ⓘ button (tap it to read them)
+map.once("load", () => document.querySelectorAll(".maplibregl-ctrl-attrib.maplibregl-compact-show")
+  .forEach(el => el.classList.remove("maplibregl-compact-show")));
 map.addControl(new maplibregl.ScaleControl(), "bottom-right");
 
 function planeImage(size = 64) {
@@ -415,11 +466,17 @@ map.on("load", () => {
 
   // interactions
   for (const layer of ["planes-icon", "planes3d"]) {
-    map.on("click", layer, ev => { ev.preventDefault(); select(ev.features[0].properties.hex, true); });
     map.on("mouseenter", layer, () => map.getCanvas().style.cursor = "pointer");
     map.on("mouseleave", layer, () => map.getCanvas().style.cursor = "");
   }
-  map.on("click", "airport-dot", ev => openAirport(AIRPORTS.find(a => a.code === ev.features[0].properties.code)));
+  // One click/tap handler with a generous hit area: plane icons are small, fingers are not.
+  map.on("click", ev => {
+    const hex = pickPlane(ev.point);
+    if (hex) return select(hex, true);
+    const r = isMobile() ? 18 : 8, box = [[ev.point.x - r, ev.point.y - r], [ev.point.x + r, ev.point.y + r]];
+    const apt = map.getLayer("airport-dot") && map.queryRenderedFeatures(box, { layers: ["airport-dot"] })[0];
+    if (apt) openAirport(AIRPORTS.find(a => a.code === apt.properties.code));
+  });
   map.on("mouseenter", "airport-dot", () => map.getCanvas().style.cursor = "pointer");
   map.on("mouseleave", "airport-dot", () => map.getCanvas().style.cursor = "");
   const pop = new maplibregl.Popup({ closeButton: false, offset: 14 });
@@ -675,17 +732,96 @@ async function loadFlightInfo(hex) {
   if (selected === hex) renderDetail();
 }
 
+// ================= tapping planes =================
+const isMobile = () => window.matchMedia("(max-width: 760px)").matches;
+function pickPlane(point) {
+  const layers = ["planes-icon", "planes3d"].filter(l => map.getLayer(l));
+  // a 3D plane right under the finger wins
+  const direct = map.queryRenderedFeatures(point, { layers: ["planes3d"].filter(l => map.getLayer(l)) })[0];
+  if (direct) return direct.properties.hex;
+  const r = isMobile() ? 24 : 12;
+  const feats = map.queryRenderedFeatures([[point.x - r, point.y - r], [point.x + r, point.y + r]], { layers });
+  let best = null, bd = Infinity;
+  for (const f of feats) {
+    const e = planes.get(f.properties.hex); if (!e || !e.pos) continue;
+    const pp = map.project([e.pos[1], e.pos[0]]), d = (pp.x - point.x) ** 2 + (pp.y - point.y) ** 2;
+    if (d < bd) { bd = d; best = f.properties.hex; }
+  }
+  return best;
+}
+
+// ================= phone bottom sheet =================
+const side = document.getElementById("side");
+let sheet = "min";
+function sheetHeight() { return isMobile() ? side.getBoundingClientRect().height : 0; }
+function setSheet(state) {
+  if (!isMobile()) return;
+  sheet = state;
+  side.classList.remove("s-min", "s-half", "s-full");
+  side.classList.add("s-" + state);
+  // keep the map's centre in the part of the screen the sheet doesn't cover
+  setTimeout(() => map.easeTo({ padding: { top: 0, bottom: Math.min(sheetHeight(), window.innerHeight * .6), left: 0, right: 0 }, duration: 300 }), 260);
+}
+(function sheetDrag() {
+  const grips = [document.getElementById("handle"), document.getElementById("sheetHead")];
+  let startY = null, startH = 0, moved = false;
+  const onDown = ev => {
+    if (!isMobile() || ev.target.tagName === "INPUT") return;
+    startY = ev.clientY; startH = side.getBoundingClientRect().height; moved = false;
+    side.classList.add("dragging");
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+  };
+  const onMove = ev => {
+    if (startY == null) return;
+    const dy = startY - ev.clientY;
+    if (Math.abs(dy) > 6) moved = true;
+    side.style.height = Math.max(120, Math.min(window.innerHeight * .92, startH + dy)) + "px";
+  };
+  const onUp = ev => {
+    if (startY == null) return;
+    const h = side.getBoundingClientRect().height, vh = window.innerHeight;
+    side.classList.remove("dragging"); side.style.height = ""; startY = null;
+    if (!moved) return setSheet(sheet === "min" ? "half" : sheet === "half" ? "full" : "min");   // tap cycles sizes
+    setSheet(h < vh * .3 ? "min" : h < vh * .7 ? "half" : "full");
+  };
+  for (const g of grips) {
+    g.addEventListener("pointerdown", onDown);
+    g.addEventListener("pointermove", onMove);
+    g.addEventListener("pointerup", onUp);
+    g.addEventListener("pointercancel", onUp);
+  }
+})();
+// hide / show the whole panel (map goes full screen)
+function setPanel(open) {
+  document.body.classList.toggle("closed", !open);
+  setTimeout(() => {
+    map.resize();
+    if (isMobile()) map.easeTo({ padding: { top: 0, bottom: open ? Math.min(sheetHeight(), window.innerHeight * .6) : 0, left: 0, right: 0 }, duration: 300 });
+  }, 30);
+}
+document.getElementById("hidePanel").addEventListener("click", ev => { ev.stopPropagation(); setPanel(false); });
+document.getElementById("hidePanel").addEventListener("pointerdown", ev => ev.stopPropagation());   // not a sheet drag
+document.getElementById("showPanel").addEventListener("click", () => setPanel(true));
+document.getElementById("search").addEventListener("focus", () => setSheet("full"));
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => { if (sheet === "min") setSheet("half"); }));
+if (isMobile()) { document.getElementById("legend").open = false; setSheet("min"); }
+
 // ================= selection =================
 function select(hex, fromMap) {
   selected = hex;
   const e = planes.get(hex); if (!e) return;
+  document.body.classList.add("sel");
+  if (document.body.classList.contains("closed")) setPanel(true);   // details live in the panel
   const pos = e.pos || [e.data.lat, e.data.lon];
+  if (isMobile() && sheet === "min") setSheet("half");
   if (!fromMap) map.flyTo({ center: [pos[1], pos[0]], zoom: Math.max(map.getZoom(), 8), duration: 1200 });
   renderDetail();
+  document.getElementById("detail").scrollTop = 0;
   loadFlightInfo(hex);
 }
 function deselect() {
   selected = null; following = false;
+  document.body.classList.remove("sel");
   for (const id of ["trail", "route", "stalk"]) map.getSource(id) && map.getSource(id).setData(EMPTY);
   document.getElementById("detail").className = "";
 }
@@ -818,6 +954,8 @@ function planesNear(a) {
 }
 function openAirport(a) {
   currentAirport = a; tab = "airports"; following = false;
+  if (document.body.classList.contains("closed")) setPanel(true);
+  if (isMobile() && sheet === "min") setSheet("half");
   aptTab = [...planes.values()].some(e => onGround(e.data) && !isVehicle(e.data) &&
     distKm(a.lat, a.lon, e.data.lat, e.data.lon) < 6) ? "ground" : "arrivals";
   setTabs();
