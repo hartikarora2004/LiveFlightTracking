@@ -1,28 +1,40 @@
 """
-India Live Flight Tracker - local server.
+India Live Flight Tracker - server.
 
 The free ADS-B APIs don't allow direct calls from a web page (no CORS),
 so this small server fetches the data and hands it to the map page.
 
-Run:   python server.py
-Open:  http://localhost:8000
+Run locally:  python server.py          then open http://localhost:8000
+On a host:    the host sets PORT; the server then listens on all interfaces.
+
+Settings (environment variables, all optional):
+  PORT       port to listen on (default 8000)
+  HOST       address to bind (default 127.0.0.1 locally, 0.0.0.0 when PORT is set)
+  DATA_DIR   where cache files are written (default: next to this file)
 
 Data: adsb.fi open data (https://adsb.fi) - free for personal, non-commercial use.
 Uses only the Python standard library, nothing to install.
 """
 
+import gzip
 import json
 import math
+import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from collections import defaultdict, deque
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-PORT = 8000
+PORT = int(os.environ.get("PORT", "8000"))
+HOST = os.environ.get("HOST") or ("0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
 HERE = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("DATA_DIR") or HERE)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # Circles (lat, lon) of 250 nautical miles (~463 km) that together cover India.
 REGIONS = [
@@ -164,7 +176,7 @@ def on_gone(p):
         record("landed", p, apt, p["ts"], inferred=True)
 
 
-ACTIVITY_FILE = HERE / "activity_cache.json"   # so a restart doesn't forget landings and parked planes
+ACTIVITY_FILE = DATA_DIR / "activity_cache.json"   # so a restart doesn't forget landings and parked planes
 try:
     _saved = json.loads(ACTIVITY_FILE.read_text())
     parked.update(_saved.get("parked", {}))
@@ -239,7 +251,7 @@ def route_codes():
 # ---------- flight route, aircraft details and airport stands (cached lookups) ----------
 UA = {"User-Agent": "india-flight-tracker/1.0 (personal project)"}
 route_cache, info_cache = {}, {}
-STANDS_FILE = HERE / "stands_cache.json"
+STANDS_FILE = DATA_DIR / "stands_cache.json"
 stands_cache = json.loads(STANDS_FILE.read_text()) if STANDS_FILE.exists() else {}
 OVERPASS = [
     "https://overpass-api.de/api/interpreter",
@@ -323,50 +335,179 @@ def lookup_stands(code, lat, lon):
 KEEP = ("hex", "flight", "r", "t", "desc", "alt_baro", "gs", "track", "lat", "lon",
         "squawk", "baro_rate", "category", "ts", "ownOp", "emergency", "true_heading", "mag_heading")
 
+# ---------- serving many visitors cheaply ----------
+# Every visitor gets the same plane list, so it is built and gzipped at most once a second and shared.
+_snapshot = {"at": 0.0, "raw": b"", "gz": b""}
+_snapshot_lock = threading.Lock()
 
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, directory=str(HERE), **kw)
 
-    def send_json(self, obj):
-        body = json.dumps(obj).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        url = urllib.parse.urlparse(self.path)
-        parts = url.path.strip("/").split("/")
-        if url.path == "/api/aircraft":
+def snapshot():
+    with _snapshot_lock:
+        if time.time() - _snapshot["at"] >= 1.0:
             with lock:
                 planes = [{k: p[k] for k in KEEP if k in p} for p in aircraft.values()]
                 memory = [dict({k: p[k] for k in KEEP if k in p}, memory=True, apt=p["apt"]) for p in parked.values()]
                 rec = list(recent)
-            self.send_json({"now": time.time(), "aircraft": planes, "parked": memory, "recent": rec,
-                            "routes": route_codes(), **status})
-        elif len(parts) == 3 and parts[:2] == ["api", "route"]:
-            self.send_json({"route": lookup_route(parts[2].upper()[:10])})
-        elif len(parts) == 3 and parts[:2] == ["api", "info"]:
-            self.send_json({"info": lookup_info(parts[2].lower()[:6])})
-        elif len(parts) == 3 and parts[:2] == ["api", "stands"]:
-            qs = urllib.parse.parse_qs(url.query)
-            try:
-                lat, lon = float(qs["lat"][0]), float(qs["lon"][0])
-            except (KeyError, ValueError):
+                st = dict(status)
+            raw = json.dumps({"now": time.time(), "aircraft": planes, "parked": memory, "recent": rec,
+                              "routes": route_codes(), **st}, separators=(",", ":")).encode()
+            _snapshot.update(at=time.time(), raw=raw, gz=gzip.compress(raw, 6))
+        return _snapshot["raw"], _snapshot["gz"]
+
+
+_page = {"mtime": None, "raw": b"", "gz": b"", "etag": ""}
+
+
+def page():
+    """index.html, re-read only when the file changes."""
+    f = HERE / "index.html"
+    m = f.stat().st_mtime
+    if _page["mtime"] != m:
+        raw = f.read_bytes()
+        _page.update(mtime=m, raw=raw, gz=gzip.compress(raw, 9), etag=f'"{int(m)}-{len(raw)}"')
+    return _page
+
+
+# Simple per-address limits so one person (or bot) can't overload the server or the free data sources.
+# Many people can share one address (mobile networks, offices, colleges), so the cheap shared plane
+# list allows ~30 open tabs per address; lookups that call outside services are stricter.
+LIMITS = {"aircraft": (600, 60), "lookup": (60, 60), "page": (120, 60)}   # (requests, per seconds)
+_hits = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def allowed(ip, kind):
+    n, per = LIMITS[kind]
+    now = time.time()
+    with _hits_lock:
+        q = _hits[(ip, kind)]
+        while q and now - q[0] > per:
+            q.popleft()
+        if len(q) >= n:
+            return False
+        q.append(now)
+        if len(_hits) > 20000:   # forget idle visitors
+            for k in [k for k, v in _hits.items() if not v or now - v[-1] > 300]:
+                del _hits[k]
+        return True
+
+
+CALLSIGN = re.compile(r"^[A-Z0-9]{2,8}$")
+HEXCODE = re.compile(r"^[0-9a-f]{6}$")
+MAX_CACHE = 50000
+
+
+def trim(cache):
+    if len(cache) > MAX_CACHE:
+        for k in list(cache)[: len(cache) - MAX_CACHE]:
+            del cache[k]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "IndiaFlightTracker/1.0"
+    sys_version = ""
+    timeout = 30
+
+    def client_ip(self):
+        # behind a host's proxy (Render etc.) the real visitor is the first X-Forwarded-For address
+        fwd = self.headers.get("X-Forwarded-For")
+        return fwd.split(",")[0].strip() if fwd else self.client_address[0]
+
+    def send(self, code, body, ctype, raw_gz=None, cache="no-store", extra=None):
+        use_gz = raw_gz is not None and "gzip" in (self.headers.get("Accept-Encoding") or "")
+        data = raw_gz if use_gz else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        if raw_gz is not None:
+            self.send_header("Vary", "Accept-Encoding")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def send_json(self, obj, code=200):
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        self.send(code, raw, "application/json", gzip.compress(raw) if len(raw) > 1000 else None)
+
+    def too_many(self):
+        self.send(429, b'{"error":"too many requests, slow down"}', "application/json", extra={"Retry-After": "30"})
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        path, ip = url.path, self.client_ip()
+        parts = path.strip("/").split("/")
+
+        if path == "/healthz":
+            return self.send(200, b"ok", "text/plain")
+
+        if path in ("/", "/index.html"):
+            if not allowed(ip, "page"):
+                return self.too_many()
+            pg = page()
+            if self.headers.get("If-None-Match") == pg["etag"]:
+                self.send_response(304)
+                self.send_header("ETag", pg["etag"])
+                self.end_headers()
+                return
+            return self.send(200, pg["raw"], "text/html; charset=utf-8", pg["gz"], cache="no-cache",
+                             extra={"ETag": pg["etag"]})
+
+        if path == "/api/aircraft":
+            if not allowed(ip, "aircraft"):
+                return self.too_many()
+            raw, gz = snapshot()
+            return self.send(200, raw, "application/json", gz)
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] in ("route", "info", "stands"):
+            if not allowed(ip, "lookup"):
+                return self.too_many()
+            kind, arg = parts[1], urllib.parse.unquote(parts[2])
+            if kind == "route":
+                cs = arg.upper()
+                if not CALLSIGN.match(cs):
+                    return self.send_json({"route": None})
+                result = lookup_route(cs)
+                trim(route_cache)
+                return self.send_json({"route": result})
+            if kind == "info":
+                hx = arg.lower()
+                if not HEXCODE.match(hx):
+                    return self.send_json({"info": None})
+                result = lookup_info(hx)
+                trim(info_cache)
+                return self.send_json({"info": result})
+            code = arg.upper()
+            if code not in AIRPORTS:       # only our airports, at our coordinates
                 return self.send_json({"stands": None})
-            self.send_json({"stands": lookup_stands(parts[2].upper()[:4], lat, lon)})
-        else:
-            super().do_GET()
+            lat, lon, _ = AIRPORTS[code]
+            return self.send_json({"stands": lookup_stands(code, lat, lon)})
+
+        if path == "/favicon.ico":
+            return self.send(204, b"", "image/x-icon", cache="max-age=86400")
+        self.send(404, b"not found", "text/plain")   # nothing else is served (no source files, no .git)
 
     def log_message(self, *args):
         pass  # keep the console quiet
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 if __name__ == "__main__":
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=route_filler, daemon=True).start()
-    print(f"India Live Flight Tracker running at http://localhost:{PORT}")
-    print("The first full scan of India takes about 20 seconds. Press Ctrl+C to stop.")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    shown = "localhost" if HOST in ("127.0.0.1", "0.0.0.0") else HOST
+    print(f"India Live Flight Tracker running at http://{shown}:{PORT}  (listening on {HOST})", flush=True)
+    print("The first full scan of India takes about 20 seconds. Press Ctrl+C to stop.", flush=True)
+    Server((HOST, PORT), Handler).serve_forever()

@@ -432,7 +432,9 @@ map.on("load", () => {
   map.on("moveend", () => setTimeout(maybeLoadStands, 1500));   // after tiles for the new view have loaded
 
   load();
-  setInterval(load, 3000);
+  // refresh every 3 s, but not while the tab is in the background (saves bandwidth on free hosting)
+  setInterval(() => { if (!document.hidden) load(); }, 3000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 });
 
 document.getElementById("btn3d").onclick = ev => {
@@ -576,6 +578,11 @@ function drawRoute(e) {
 async function load() {
   try {
     const res = await fetch("/api/aircraft", { cache: "no-store" });
+    if (res.status === 429) {   // asked to slow down: keep showing the planes we have
+      document.getElementById("statText").textContent = "Server busy, retrying shortly…";
+      return;
+    }
+    if (!res.ok) throw new Error(res.status);
     const data = await res.json();
     serverOffset = data.now - Date.now() / 1000;
     recentEvents = data.recent || [];
@@ -611,7 +618,7 @@ async function load() {
     if (selected) renderDetail();
   } catch (err) {
     document.getElementById("dot").className = "dot err";
-    document.getElementById("statText").textContent = "Can't reach the server. Is server.py running?";
+    document.getElementById("statText").textContent = "Can't reach the server. Retrying… (a free server may take up to a minute to wake up)";
   }
 }
 

@@ -1,0 +1,15 @@
+# Render blueprint: one free web service that runs server.py.
+# Used by the "Deploy to Render" button in README.md.
+services:
+  - type: web
+    name: india-flight-tracker
+    runtime: python
+    plan: free
+    region: singapore          # closest Render region to India
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /healthz
+    autoDeploy: true           # redeploy whenever you push to GitHub
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8

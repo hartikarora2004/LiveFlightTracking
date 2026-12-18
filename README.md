@@ -2,6 +2,10 @@
 
 A live map of planes over India and its international airports.
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/hartikarora2004/LiveFlightTracking)
+
+Free hosting steps and limits: see [DEPLOY.md](DEPLOY.md).
+
 ## Run it
 
 Needs Python 3 (nothing else to install).
