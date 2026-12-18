@@ -1,0 +1,921 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>India Live Flight Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root {
+    --bg: #0f141b; --panel: #161d27; --panel2: #121922; --line: #263142; --text: #e6edf5;
+    --muted: #8a99ad; --accent: #f5b93d; --good: #4cc38a; --bad: #ef5d5d; --blue: #5aa9ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { display: flex; height: 100%; }
+  #side { width: 360px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0; }
+  #mapWrap { flex: 1; position: relative; }
+  #map { position: absolute; inset: 0; }
+  header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .stats { color: var(--muted); font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; }
+  .dot.live { background: var(--good); box-shadow: 0 0 6px var(--good); }
+  .dot.err { background: var(--bad); }
+  input[type=search] { width: 100%; margin-top: 10px; padding: 8px 10px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; padding: 9px; background: none; border: 0; color: var(--muted);
+    font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  .list { overflow-y: auto; flex: 1; min-height: 80px; }
+  .row { padding: 9px 16px; border-bottom: 1px solid var(--line); cursor: pointer;
+    display: flex; justify-content: space-between; gap: 8px; }
+  .row:hover { background: #1c2532; }
+  .row b { font-weight: 600; }
+  .row small { color: var(--muted); display: block; }
+  .pill { font-size: 12px; color: var(--muted); white-space: nowrap; text-align: right; }
+  .pill strong { color: var(--accent); font-size: 14px; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #263142; color: var(--text); }
+  .tag.park { background: #1f3b2e; color: #7fe0b0; }
+  .tag.taxi { background: #3b331f; color: #f5d27f; }
+  .tag.board { background: #1f2f45; color: #8cc4ff; }
+  .tag.mem { background: #2a2f36; color: #a9b3bf; }
+  .tag.air { background: #2d2340; color: #cfa8ff; }
+  .subtabs { display: flex; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  .subtabs button { flex: 1; background: var(--bg); color: var(--muted); border: 1px solid var(--line); border-radius: 14px;
+    padding: 4px 6px; font: 12px system-ui; cursor: pointer; }
+  .subtabs button.on { background: var(--accent); color: #111; border-color: var(--accent); }
+  .note { padding: 8px 16px; font-size: 12px; color: #f5d27f; background: #2a2418; border-bottom: 1px solid var(--line); }
+  .grp { padding: 6px 16px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); background: #121922; border-bottom: 1px solid var(--line); }
+  .row .wrap { white-space: normal; max-width: 170px; }
+  .empty { padding: 20px 16px; color: var(--muted); }
+
+  /* flight details */
+  #detail { border-top: 1px solid var(--line); background: var(--panel2); display: none;
+    max-height: 68%; overflow-y: auto; }
+  #detail.show { display: block; }
+  .d-head { padding: 12px 16px 8px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .d-head h2 { margin: 0; font-size: 20px; }
+  .d-head .sub { color: var(--muted); font-size: 13px; }
+  .close { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+    padding: 2px 8px; cursor: pointer; font: inherit; }
+  .route { margin: 0 16px 10px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .route .ends { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .route .end { max-width: 45%; }
+  .route .end.r { text-align: right; }
+  .route .code { font-size: 24px; font-weight: 700; letter-spacing: .02em; }
+  .route .city { font-size: 12px; color: var(--muted); }
+  .route .arrow { color: var(--accent); font-size: 18px; padding-top: 6px; }
+  .bar { position: relative; height: 4px; background: var(--line); border-radius: 2px; margin: 12px 0 6px; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; }
+  .bar b { position: absolute; top: -8px; font-size: 14px; transform: translateX(-50%) rotate(90deg); color: var(--accent); }
+  .route .meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .warn { font-size: 12px; color: #f5d27f; margin-top: 6px; }
+  .section { padding: 0 16px 10px; }
+  .section h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 8px 0 6px; }
+  .photo { display: block; margin: 0 16px 4px; border-radius: 8px; overflow: hidden; background: #0b0f14; }
+  .photo img { display: block; width: 100%; height: auto; }
+  .credit { margin: 0 16px 8px; font-size: 11px; color: var(--muted); }
+  .credit a { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+  .grid div span { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .btns { display: flex; gap: 8px; padding: 4px 16px 14px; flex-wrap: wrap; }
+  .btns button { background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; cursor: pointer; font: inherit; }
+  .btns button.on { background: var(--accent); color: #111; border-color: var(--accent); }
+  .muted { color: var(--muted); }
+
+  .legend { padding: 8px 16px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
+  .legend .grad { height: 6px; border-radius: 3px; margin: 4px 0 2px;
+    background: linear-gradient(90deg, #4cc38a, #f5e04d, #f5963d, #ef5d5d, #c76df0); }
+  .legend .ticks { display: flex; justify-content: space-between; }
+  .legend a { color: var(--muted); }
+
+  /* map controls */
+  .mapbtns { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 2; }
+  .mapbtns button { background: rgba(22,29,39,.92); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 7px 11px; cursor: pointer; font: 13px system-ui; }
+  .mapbtns button.on { background: var(--accent); color: #111; border-color: var(--accent); }
+  .hint { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 2;
+    background: rgba(22,29,39,.92); border: 1px solid var(--line); padding: 6px 12px; border-radius: 6px;
+    font-size: 12px; color: var(--muted); pointer-events: none; }
+  .maplibregl-popup-content { background: var(--panel); color: var(--text); padding: 6px 10px; border: 1px solid var(--line); }
+  .maplibregl-popup-tip { display: none; }
+  @media (max-width: 760px) {
+    #app { flex-direction: column-reverse; }
+    #side { width: 100%; height: 50%; border-right: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header>
+      <h1>✈ India Live Flight Tracker</h1>
+      <div class="stats"><span class="dot" id="dot"></span><span id="statText">Connecting…</span></div>
+      <input type="search" id="search" placeholder="Search flight, registration or type (e.g. IGO, VT-, B788)">
+    </header>
+    <div class="tabs">
+      <button class="on" data-tab="airports">Airports</button>
+      <button data-tab="planes">Planes</button>
+    </div>
+    <div class="list" id="list"></div>
+    <div id="detail"></div>
+    <div class="legend">
+      Altitude (feet)
+      <div class="grad"></div>
+      <div class="ticks"><span>0</span><span>10k</span><span>20k</span><span>30k</span><span>40k+</span></div>
+      <div style="margin:4px 0">On the ground:
+        <span style="color:#e6a700">■</span> taxiing <span style="color:#2f80ff">■</span> boarding
+        <span style="color:#1fa463">■</span> parked <span style="color:#6b7480">■</span> signal off</div>
+      <div style="margin:4px 0">In close-up 3D, high planes are drawn lower so they stay in view. The panel shows the true altitude.</div>
+      Live data: <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> ·
+      Routes &amp; aircraft: <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb</a> ·
+      Map: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>
+    </div>
+  </aside>
+  <div id="mapWrap">
+    <div id="map"></div>
+    <div class="mapbtns">
+      <button id="btn3d" class="on" title="Tilt the map to see buildings and planes in 3D">3D view</button>
+      <button id="btnIndia">All India</button>
+    </div>
+    <div class="hint" id="hint">Click an airport to fly in · Right-drag (or Ctrl+drag) to rotate and tilt</div>
+  </div>
+</div>
+
+<script>
+// ================= India's international airports =================
+const AIRPORTS = [
+  ["DEL","Delhi","Indira Gandhi Intl",28.5562,77.1000],
+  ["BOM","Mumbai","Chhatrapati Shivaji Maharaj Intl",19.0896,72.8656],
+  ["NMI","Navi Mumbai","Navi Mumbai Intl",18.9920,73.0720],
+  ["BLR","Bengaluru","Kempegowda Intl",13.1986,77.7066],
+  ["MAA","Chennai","Chennai Intl",12.9941,80.1709],
+  ["HYD","Hyderabad","Rajiv Gandhi Intl",17.2403,78.4294],
+  ["CCU","Kolkata","Netaji Subhas Chandra Bose Intl",22.6547,88.4467],
+  ["COK","Kochi","Cochin Intl",10.1520,76.4019],
+  ["TRV","Thiruvananthapuram","Thiruvananthapuram Intl",8.4821,76.9200],
+  ["CCJ","Kozhikode","Calicut Intl",11.1368,75.9553],
+  ["CNN","Kannur","Kannur Intl",11.9186,75.5472],
+  ["IXE","Mangaluru","Mangaluru Intl",12.9613,74.8901],
+  ["GOI","Goa","Dabolim",15.3808,73.8314],
+  ["GOX","Goa","Manohar Intl (Mopa)",15.7440,73.8606],
+  ["AMD","Ahmedabad","Sardar Vallabhbhai Patel Intl",23.0772,72.6347],
+  ["STV","Surat","Surat Intl",21.1141,72.7418],
+  ["PNQ","Pune","Pune Intl",18.5821,73.9197],
+  ["NAG","Nagpur","Dr. Babasaheb Ambedkar Intl",21.0922,79.0472],
+  ["IDR","Indore","Devi Ahilya Bai Holkar",22.7218,75.8011],
+  ["JAI","Jaipur","Jaipur Intl",26.8242,75.8122],
+  ["LKO","Lucknow","Chaudhary Charan Singh Intl",26.7606,80.8893],
+  ["VNS","Varanasi","Lal Bahadur Shastri Intl",25.4524,82.8593],
+  ["GAY","Gaya","Gaya Intl",24.7443,84.9512],
+  ["ATQ","Amritsar","Sri Guru Ram Dass Jee Intl",31.7096,74.7973],
+  ["IXC","Chandigarh","Shaheed Bhagat Singh Intl",30.6735,76.7885],
+  ["SXR","Srinagar","Sheikh ul-Alam Intl",33.9871,74.7742],
+  ["GAU","Guwahati","Lokpriya Gopinath Bordoloi Intl",26.1061,91.5859],
+  ["IMF","Imphal","Bir Tikendrajit Intl",24.7600,93.8967],
+  ["IXA","Agartala","Maharaja Bir Bikram",23.8870,91.2404],
+  ["IXB","Bagdogra","Bagdogra Intl",26.6812,88.3286],
+  ["BBI","Bhubaneswar","Biju Patnaik Intl",20.2444,85.8178],
+  ["VTZ","Visakhapatnam","Visakhapatnam Intl",17.7212,83.2245],
+  ["VGA","Vijayawada","Vijayawada Intl",16.5304,80.7968],
+  ["TRZ","Tiruchirappalli","Tiruchirappalli Intl",10.7654,78.7097],
+  ["CJB","Coimbatore","Coimbatore Intl",11.0300,77.0434],
+  ["IXM","Madurai","Madurai",9.8345,78.0934],
+  ["IXZ","Port Blair","Veer Savarkar Intl",11.6412,92.7297],
+].map(([code, city, name, lat, lon]) => ({ code, city, name, lat, lon }));
+
+const NEAR_KM = 60;          // "around the airport" radius
+const NEAR_MAX_FT = 12000;   // below this = likely arriving/departing
+const MODE_3D_ZOOM = 11.5;   // from this zoom, planes are drawn as 3D models
+
+// ================= helpers =================
+const R_KM = 6371;
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+function distKm(lat1, lon1, lat2, lon2) {
+  const dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R_KM * Math.asin(Math.sqrt(s));
+}
+function moveAlong(lat, lon, trackDeg, km) {
+  const d = km / R_KM, b = rad(trackDeg), p1 = rad(lat), l1 = rad(lon);
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+  const l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return [deg(p2), deg(l2)];
+}
+function greatCircle(a, b, n = 64) {   // a, b = [lat, lon] -> [[lon, lat], ...]
+  const [p1, l1, p2, l2] = [rad(a[0]), rad(a[1]), rad(b[0]), rad(b[1])];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2));
+  if (d < 1e-6) return [[a[1], a[0]], [b[1], b[0]]];
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const f = i / n, A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+    const z = A * Math.sin(p1) + B * Math.sin(p2);
+    out.push([deg(Math.atan2(y, x)), deg(Math.atan2(z, Math.sqrt(x * x + y * y)))]);
+  }
+  return out;
+}
+const ALT_STOPS = [[0, [76,195,138]], [10000, [245,224,77]], [20000, [245,150,61]], [30000, [239,93,93]], [40000, [199,109,240]]];
+function altColor(alt) {
+  if (alt === "ground") return "#b8c2cf";
+  const a = Math.max(0, Math.min(40000, +alt || 0));
+  for (let i = 1; i < ALT_STOPS.length; i++) {
+    if (a <= ALT_STOPS[i][0]) {
+      const [x0, c0] = ALT_STOPS[i - 1], [x1, c1] = ALT_STOPS[i], t = (a - x0) / (x1 - x0);
+      return `rgb(${c0.map((c, k) => Math.round(c + (c1[k] - c) * t)).join(",")})`;
+    }
+  }
+  return "rgb(199,109,240)";
+}
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const callsign = p => (p.flight || "").trim() || p.r || p.hex.toUpperCase();
+const fmtAlt = a => a === "ground" ? "On ground" : a == null ? "—" : `${Math.round(a).toLocaleString()} ft`;
+const fmtDur = h => { const m = Math.round(h * 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const fmtTime = d => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const onGround = p => p.alt_baro === "ground";
+
+// Real-world size (length, wingspan in metres) of common aircraft, used for the 3D models
+const SIZES = {
+  A319: [34, 34], A320: [38, 34], A20N: [38, 36], A321: [45, 34], A21N: [45, 36],
+  B737: [31, 34], B738: [40, 36], B38M: [40, 36], B39M: [42, 36], B739: [42, 34],
+  AT72: [27, 27], AT76: [27, 27], AT75: [27, 27], DH8D: [33, 28], Q400: [33, 28],
+  E190: [36, 29], E195: [39, 29], E75L: [32, 26], CRJ9: [36, 25],
+  B788: [57, 60], B789: [63, 60], B78X: [68, 60], B772: [64, 61], B77W: [74, 65], B77L: [64, 65], B773: [74, 61],
+  A332: [59, 60], A333: [64, 60], A339: [64, 64], A359: [67, 65], A35K: [74, 65], A388: [73, 80],
+  B744: [71, 64], B748: [76, 68], B752: [47, 38], B763: [55, 48], A306: [54, 45], C17: [53, 52], C130: [30, 40],
+};
+function planeSize(p) {
+  if (SIZES[p.t]) return SIZES[p.t];
+  return { A1: [9, 11], A2: [15, 16], A3: [38, 35], A4: [47, 38], A5: [65, 62], A7: [13, 12],
+           C1: [7, 3], C2: [7, 3], C3: [4, 4] }[p.category] || [38, 35];   // C* = airport vehicles / ground stations
+}
+// Top-down plane outline, x across (fraction of wingspan), y along (fraction of length), nose at +y
+const HALF = [[0,.5],[.06,.43],[.06,.1],[.5,-.06],[.5,-.13],[.06,-.05],[.05,-.33],[.18,-.45],[.18,-.5],[.03,-.47],[0,-.5]];
+const OUTLINE = [...HALF, ...HALF.slice(1, -1).reverse().map(([x, y]) => [-x, y])];
+
+// ================= state =================
+const planes = new Map();     // hex -> {data, trail:[[lat,lon]], pos:[lat,lon], alt}
+let selected = null, following = false;
+let serverOffset = 0, tab = "airports", currentAirport = null;
+const routeMemo = new Map(), infoMemo = new Map(), photoMemo = new Map();
+let stands = [];              // gates and parking stands of airports we've zoomed into
+const standsLoaded = new Set();
+
+function predicted(p) {
+  const nowServer = Date.now() / 1000 + serverOffset;
+  const age = Math.min(60, Math.max(0, nowServer - p.ts));
+  let alt = onGround(p) ? 0 : (+p.alt_baro || 0);
+  if (!onGround(p) && p.baro_rate) alt = Math.max(0, alt + p.baro_rate * age / 60);
+  const still = onGround(p) ? !(p.gs > 2) : (!p.gs || p.gs < 40);
+  if (still || p.track == null) return [[p.lat, p.lon], alt];
+  return [moveAlong(p.lat, p.lon, p.track, p.gs * 1.852 * age / 3600), alt];
+}
+let recentEvents = [], routeCodes = {};   // landings / take-offs, and callsign -> [from, to] (from the server)
+const ago = sec => sec < 90 ? "just now" : sec < 3600 ? `${Math.round(sec / 60)} min ago` : `${Math.floor(sec / 3600)} h ${Math.round(sec / 60) % 60} min ago`;
+const serverNow = () => Date.now() / 1000 + serverOffset;
+
+// Where is this plane in its journey, relative to the airport it's at?
+function journeyAt(e, aptCode) {
+  const p = e.data, rc = routeCodes[callsign(p)];
+  const landedHere = recentEvents.some(r => r.hex === p.hex && r.kind === "landed" && r.apt === aptCode);
+  if (landedHere || (rc && rc[1] === aptCode && rc[0] !== aptCode)) return "arriving";
+  if (rc && rc[0] === aptCode) return "departing";
+  return null;
+}
+function groundStatus(e) {
+  const p = e.data;
+  if (!onGround(p)) return null;
+  const pos = e.pos || [p.lat, p.lon];
+  let best = null, bd = Infinity;
+  for (const s of stands) { const d = distKm(pos[0], pos[1], s.lat, s.lon) * 1000; if (d < bd) { bd = d; best = s; } }
+  const gate = best && bd < 70 && best.ref ? `${best.kind === "gate" ? "gate" : "stand"} ${best.ref}` : "";
+  const j = journeyAt(e, nearestAirport(pos[0], pos[1])[0].code);
+  if (p.memory) return { kind: "mem", text: `Parked${gate ? " at " + gate : ""} · signal off ${ago(serverNow() - p.ts)}` };
+  if ((p.gs || 0) >= 3) {
+    const t = j === "arriving" ? "Landed · taxiing to gate" : j === "departing" ? "Taxiing to runway" : "Taxiing";
+    return { kind: "taxi", text: `${t} · ${Math.round(p.gs)} kt` };
+  }
+  if (j === "departing") return { kind: "board", text: `Boarding / waiting to depart${gate ? " · " + gate : ""}` };
+  if (j === "arriving") return { kind: "park", text: `Arrived${gate ? " · at " + gate : " · parked"}` };
+  return { kind: "park", text: gate ? `At ${gate}` : "Parked / stopped" };
+}
+
+// ================= map =================
+const map = new maplibregl.Map({
+  container: "map",
+  style: "https://tiles.openfreemap.org/styles/liberty",
+  center: [80, 22.5], zoom: 4.2, pitch: 0, maxPitch: 78,
+  attributionControl: { compact: true },
+});
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+map.addControl(new maplibregl.ScaleControl(), "bottom-right");
+
+function planeImage(size = 64) {
+  const c = document.createElement("canvas"); c.width = c.height = size;
+  const g = c.getContext("2d");
+  g.translate(size / 2, size / 2); g.scale(size / 24, size / 24); g.translate(-12, -12);
+  g.fillStyle = "#000";
+  g.fill(new Path2D("M12 1.5c.8 0 1.4 1 1.4 2.2v5.6l8.1 4.7v2l-8.1-2.4v5.1l2.4 1.8v1.6L12 21.2l-3.8.9v-1.6l2.4-1.8v-5.1L2.5 16v-2l8.1-4.7V3.7c0-1.2.6-2.2 1.4-2.2z"));
+  return g.getImageData(0, 0, size, size);
+}
+const EMPTY = { type: "FeatureCollection", features: [] };
+
+map.on("load", () => {
+  map.addImage("plane", planeImage(), { sdf: true, pixelRatio: 2 });
+
+  // realistic airport surfaces: concrete aprons, asphalt runways with markings, taxiways with yellow centre lines
+  const before = map.getLayer("building-3d") ? "building-3d" : undefined;
+  const aw = () => ({ source: "openmaptiles", "source-layer": "aeroway", minzoom: 11 });
+  const W = (z12, z18) => ["interpolate", ["exponential", 2], ["zoom"], 12, z12, 18, z18];
+  map.addLayer({ id: "apt-apron", type: "fill", ...aw(), filter: ["==", ["get", "class"], "apron"],
+    paint: { "fill-color": "#c4c8ce", "fill-opacity": .95 } }, before);
+  map.addLayer({ id: "apt-runway-area", type: "fill", ...aw(), filter: ["all", ["==", ["get", "class"], "runway"], ["==", ["geometry-type"], "Polygon"]],
+    paint: { "fill-color": "#3b4048" } }, before);
+  map.addLayer({ id: "apt-taxiway", type: "line", ...aw(), filter: ["all", ["==", ["get", "class"], "taxiway"], ["!=", ["geometry-type"], "Polygon"]],
+    layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#5d636c", "line-width": W(1.5, 90) } }, before);
+  map.addLayer({ id: "apt-taxi-centre", type: "line", ...aw(), minzoom: 14, filter: ["all", ["==", ["get", "class"], "taxiway"], ["!=", ["geometry-type"], "Polygon"]],
+    paint: { "line-color": "#f2c230", "line-width": W(.3, 4) } }, before);
+  map.addLayer({ id: "apt-runway", type: "line", ...aw(), filter: ["all", ["==", ["get", "class"], "runway"], ["==", ["geometry-type"], "LineString"]],
+    layout: { "line-cap": "butt" }, paint: { "line-color": "#3b4048", "line-width": W(3.5, 230) } }, before);
+  map.addLayer({ id: "apt-runway-edge", type: "line", ...aw(), minzoom: 14, filter: ["all", ["==", ["get", "class"], "runway"], ["==", ["geometry-type"], "LineString"]],
+    paint: { "line-color": "#ffffff", "line-width": W(.15, 3), "line-gap-width": W(3, 200) } }, before);
+  map.addLayer({ id: "apt-runway-centre", type: "line", ...aw(), minzoom: 13.5, filter: ["all", ["==", ["get", "class"], "runway"], ["==", ["geometry-type"], "LineString"]],
+    paint: { "line-color": "#ffffff", "line-width": W(.2, 4), "line-dasharray": ["literal", [6, 6]] } }, before);
+  if (map.getLayer("building-3d")) {
+    // taller, lighter buildings read better as terminals and hangars
+    map.setPaintProperty("building-3d", "fill-extrusion-color", "#dfe3e8");
+    map.setPaintProperty("building-3d", "fill-extrusion-opacity", 0.92);
+  }
+
+  for (const id of ["route", "trail", "airports", "stands", "planes", "planes3d", "stalk"])
+    map.addSource(id, { type: "geojson", data: EMPTY });
+  map.addSource("tails", { type: "geojson", data: EMPTY, lineMetrics: true });
+
+  map.getSource("airports").setData({ type: "FeatureCollection", features: AIRPORTS.map(a => ({
+    type: "Feature", properties: { code: a.code, city: a.city }, geometry: { type: "Point", coordinates: [a.lon, a.lat] } })) });
+
+  map.addLayer({ id: "route-line", type: "line", source: "route",
+    paint: { "line-color": ["case", ["==", ["get", "part"], "done"], "#f5b93d", "#5aa9ff"], "line-width": 2.5,
+             "line-dasharray": ["literal", [2, 1.5]], "line-opacity": .9 } });
+  map.addLayer({ id: "trail-line", type: "line", source: "trail",
+    paint: { "line-color": "#f5b93d", "line-width": 3, "line-opacity": .9 }, layout: { "line-cap": "round" } });
+
+  map.addLayer({ id: "stands-dot", type: "circle", source: "stands", minzoom: 14.5,
+    paint: { "circle-radius": 3, "circle-color": ["case", ["==", ["get", "kind"], "gate"], "#5aa9ff", "#f5b93d"],
+             "circle-stroke-color": "#111", "circle-stroke-width": 1, "circle-pitch-alignment": "map" } });
+  map.addLayer({ id: "stands-label", type: "symbol", source: "stands", minzoom: 15.5,
+    layout: { "text-field": ["get", "ref"], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-offset": [0, 1] },
+    paint: { "text-color": "#1b2430", "text-halo-color": "#fff", "text-halo-width": 1.5 } });
+
+  map.addLayer({ id: "airport-dot", type: "circle", source: "airports", maxzoom: 12,
+    paint: { "circle-radius": 6, "circle-color": "#f5b93d", "circle-stroke-color": "#111", "circle-stroke-width": 2 } });
+  map.addLayer({ id: "airport-label", type: "symbol", source: "airports", maxzoom: 12,
+    layout: { "text-field": ["get", "code"], "text-font": ["Noto Sans Bold"], "text-size": 12,
+              "text-offset": [0, 1.2], "text-allow-overlap": true },
+    paint: { "text-color": "#a86e00", "text-halo-color": "#fff", "text-halo-width": 2 } });
+
+  // fading motion tails behind each plane
+  map.addLayer({ id: "tails-line", type: "line", source: "tails", maxzoom: MODE_3D_ZOOM,
+    layout: { "line-cap": "round" },
+    paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.5, 10, 3],
+             "line-gradient": ["interpolate", ["linear"], ["line-progress"], 0, "rgba(40,60,90,0)", 1, "rgba(40,60,90,0.6)"] } });
+
+  // 2D plane icons (zoomed out)
+  map.addLayer({ id: "planes-icon", type: "symbol", source: "planes", maxzoom: MODE_3D_ZOOM,
+    layout: { "icon-image": "plane", "icon-rotate": ["get", "track"], "icon-rotation-alignment": "map",
+              "icon-allow-overlap": true, "icon-ignore-placement": true,
+              "icon-size": ["interpolate", ["linear"], ["zoom"],
+                4, ["case", ["get", "sel"], .85, .55], 8, ["case", ["get", "sel"], 1.2, .8], 11, ["case", ["get", "sel"], 1.6, 1.1]],
+              "symbol-sort-key": ["case", ["get", "sel"], 1, 0] },
+    paint: { "icon-color": ["get", "color"], "icon-halo-color": ["case", ["get", "sel"], "#ffffff", "#1b2430"],
+             "icon-halo-width": ["case", ["get", "sel"], 2, 1] } });
+  map.addLayer({ id: "planes-label", type: "symbol", source: "planes", minzoom: 7.5, maxzoom: MODE_3D_ZOOM,
+    layout: { "text-field": ["get", "cs"], "text-font": ["Noto Sans Bold"], "text-size": 10, "text-offset": [0, 1.6],
+              "text-optional": true },
+    paint: { "text-color": "#1b2430", "text-halo-color": "#fff", "text-halo-width": 1.5 } });
+
+  // 3D planes (zoomed in): plane-shaped blocks lifted to their real altitude
+  map.addLayer({ id: "stalk3d", type: "fill-extrusion", source: "stalk", minzoom: MODE_3D_ZOOM,
+    paint: { "fill-extrusion-color": "#ffffff", "fill-extrusion-opacity": .35,
+             "fill-extrusion-base": 0, "fill-extrusion-height": ["get", "top"] } });
+  map.addLayer({ id: "planes3d", type: "fill-extrusion", source: "planes3d", minzoom: MODE_3D_ZOOM,
+    paint: { "fill-extrusion-color": ["get", "color"], "fill-extrusion-base": ["get", "base"],
+             "fill-extrusion-height": ["get", "top"], "fill-extrusion-opacity": 1 } });
+  map.addLayer({ id: "ground-label", type: "symbol", source: "planes", minzoom: 14,
+    filter: ["get", "ground"],
+    layout: { "text-field": ["get", "cs"], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-offset": [0, 2] },
+    paint: { "text-color": "#1b2430", "text-halo-color": "#fff", "text-halo-width": 1.8 } });
+
+  // interactions
+  for (const layer of ["planes-icon", "planes3d"]) {
+    map.on("click", layer, ev => { ev.preventDefault(); select(ev.features[0].properties.hex, true); });
+    map.on("mouseenter", layer, () => map.getCanvas().style.cursor = "pointer");
+    map.on("mouseleave", layer, () => map.getCanvas().style.cursor = "");
+  }
+  map.on("click", "airport-dot", ev => openAirport(AIRPORTS.find(a => a.code === ev.features[0].properties.code)));
+  map.on("mouseenter", "airport-dot", () => map.getCanvas().style.cursor = "pointer");
+  map.on("mouseleave", "airport-dot", () => map.getCanvas().style.cursor = "");
+  const pop = new maplibregl.Popup({ closeButton: false, offset: 14 });
+  map.on("mousemove", "planes-icon", ev => {
+    const pr = ev.features[0].properties;
+    pop.setLngLat(ev.lngLat).setHTML(`<b>${esc(pr.cs)}</b> ${esc(pr.t || "")}<br>${esc(pr.alt)}`).addTo(map);
+  });
+  map.on("mouseleave", "planes-icon", () => pop.remove());
+  map.on("dragstart", () => { if (following) { following = false; renderDetail(); } });
+  map.on("moveend", () => setTimeout(maybeLoadStands, 1500));   // after tiles for the new view have loaded
+
+  load();
+  setInterval(load, 3000);
+});
+
+document.getElementById("btn3d").onclick = ev => {
+  const on = map.getPitch() < 20;
+  map.easeTo({ pitch: on ? 60 : 0, duration: 800 });
+  ev.target.classList.toggle("on", on);
+};
+document.getElementById("btnIndia").onclick = () => {
+  following = false; currentAirport = null; renderList();
+  map.flyTo({ center: [80, 22.5], zoom: 4.2, pitch: 0, bearing: 0, duration: 1800 });
+};
+map.on("pitchend", () => document.getElementById("btn3d").classList.toggle("on", map.getPitch() >= 20));
+
+// ================= drawing (smooth animation loop) =================
+// How high the map camera is above the ground, in metres. Planes higher than this would be
+// above the camera and invisible, so in 3D we draw high planes a bit lower (true altitude is in the panel).
+function cameraAltitude() {
+  const c = map.getCenter(), z = map.getZoom();
+  const mpp = 40075016.686 * Math.cos(rad(c.lat)) / (512 * 2 ** z);
+  const dist = (map.transform && map.transform.cameraToCenterDistance) || map.getCanvas().clientHeight * 1.5;
+  return mpp * dist * Math.cos(rad(map.getPitch()));
+}
+function displayHeight(altM, cap) {   // ~true height when low, eases towards `cap` when very high
+  return altM <= 0 ? 0 : cap * (1 - Math.exp(-altM / cap));
+}
+
+// planes on the ground get a colour by what they're doing, so they stand out on the grey apron
+const GROUND_COLORS = { taxi: "#e6a700", board: "#2f80ff", park: "#1fa463", mem: "#4b5563" };
+function planeColor(e) {
+  if (!onGround(e.data)) return altColor(e.data.alt_baro);
+  const now = Date.now();
+  if (!e.gTime || now - e.gTime > 2000) { e.gKind = groundStatus(e).kind; e.gTime = now; }
+  return GROUND_COLORS[e.gKind] || GROUND_COLORS.park;
+}
+
+let lastFrame = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  const z = map.getZoom();
+  const every = z < 6 ? 100 : 40;          // ~10 fps zoomed out, ~25 fps zoomed in
+  if (t - lastFrame < every || !map.getSource("tails")) return;
+  const dt = lastFrame ? Math.min(500, t - lastFrame) : every;
+  lastFrame = t;
+  tick(dt);
+}
+requestAnimationFrame(frame);
+
+function tick(dt) {
+  const z = map.getZoom(), is3d = z >= MODE_3D_ZOOM;
+  const decay = Math.pow(0.9, dt / 40);     // glide away the small jumps when fresh data arrives
+  for (const e of planes.values()) {
+    const [pos, alt] = predicted(e.data);
+    e.target = pos;
+    if (e.off) { e.off = [e.off[0] * decay, e.off[1] * decay, e.off[2] * decay]; }
+    else e.off = [0, 0, 0];
+    e.pos = [pos[0] + e.off[0], pos[1] + e.off[1]];
+    e.alt = Math.max(0, alt + e.off[2]);
+  }
+
+  // 2D icons + motion tails (tail = where the plane was a few minutes ago; longer when zoomed out)
+  const feats = [], tails = [];
+  const tailSec = Math.min(600, Math.max(20, 25 * 2 ** (10 - z)));
+  for (const [hex, e] of planes) {
+    const p = e.data;
+    feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [e.pos[1], e.pos[0]] },
+      properties: { hex, track: p.track || 0, color: planeColor(e), cs: callsign(p), t: p.t || "",
+                    alt: fmtAlt(p.alt_baro), sel: hex === selected, ground: onGround(p) } });
+    if (!is3d && !onGround(p) && p.gs > 40 && p.track != null) {
+      const back = moveAlong(e.pos[0], e.pos[1], (p.track + 180) % 360, p.gs * 1.852 * tailSec / 3600);
+      tails.push({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[back[1], back[0]], [e.pos[1], e.pos[0]]] } });
+    }
+  }
+  map.getSource("planes").setData({ type: "FeatureCollection", features: feats });
+  map.getSource("tails").setData({ type: "FeatureCollection", features: tails });
+
+  // 3D models, only for planes in view
+  if (is3d) {
+    const cap = Math.max(150, cameraAltitude() * 0.45);
+    const b = map.getBounds(), pad = 0.05;
+    // models are real size when close; further away they grow so each plane stays ~30 px long on screen
+    const mpp = 40075016.686 * Math.cos(rad(map.getCenter().lat)) / (512 * 2 ** z);
+    const feats = [];
+    for (const [hex, e] of planes) {
+      const [lat, lon] = e.pos;
+      if (lat < b.getSouth() - pad || lat > b.getNorth() + pad || lon < b.getWest() - pad || lon > b.getEast() + pad) continue;
+      const p = e.data, size = planeSize(p), scale = Math.max(1, (selected === hex ? 40 : 30) * mpp / size[0]);
+      const [L, W] = size.map(v => v * scale), th = rad(p.track || 0);
+      const mLat = 111320, mLon = 111320 * Math.cos(rad(lat));
+      const ring = OUTLINE.map(([x, y]) => {
+        const ex = x * W, ny = y * L;
+        const east = ex * Math.cos(th) + ny * Math.sin(th), north = -ex * Math.sin(th) + ny * Math.cos(th);
+        return [lon + east / mLon, lat + north / mLat];
+      });
+      ring.push(ring[0]);
+      const base = displayHeight(e.alt * 0.3048, cap), thick = Math.max(onGround(p) ? 6 : 3, L * 0.11);
+      e.drawnH = base;
+      feats.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [ring] },
+        properties: { hex, color: hex === selected ? "#ff6a00" : planeColor(e), base, top: base + thick } });
+    }
+    map.getSource("planes3d").setData({ type: "FeatureCollection", features: feats });
+
+    // a thin column under the selected plane shows how high it is
+    const se = selected && planes.get(selected);
+    if (se && se.alt > 50) {
+      const [lat, lon] = se.pos, r = Math.max(2.5, 1.5 * mpp), dLat = r / 111320, dLon = r / (111320 * Math.cos(rad(lat)));
+      map.getSource("stalk").setData({ type: "Feature", properties: { top: displayHeight(se.alt * 0.3048, cap) },
+        geometry: { type: "Polygon", coordinates: [[[lon - dLon, lat - dLat], [lon + dLon, lat - dLat], [lon + dLon, lat + dLat], [lon - dLon, lat + dLat], [lon - dLon, lat - dLat]]] } });
+    } else map.getSource("stalk").setData(EMPTY);
+  }
+
+  // selected plane: trail, route, follow
+  const se = selected && planes.get(selected);
+  if (se) {
+    map.getSource("trail").setData({ type: "Feature", properties: {},
+      geometry: { type: "LineString", coordinates: [...se.trail, se.pos].map(([a, o]) => [o, a]) } });
+    drawRoute(se);
+    if (following && !map.isMoving()) map.jumpTo({ center: aimPoint(se, is3d) });
+  }
+}
+
+// On a tilted map, a plane drawn h metres up appears where the ground point h·tan(pitch) further
+// away would be, so centre the camera there to keep the plane (not the ground under it) in the middle.
+function aimPoint(e, is3d) {
+  const h = is3d ? (e.drawnH || 0) : 0;
+  if (h < 1) return [e.pos[1], e.pos[0]];
+  const p = moveAlong(e.pos[0], e.pos[1], map.getBearing(), h * Math.tan(rad(map.getPitch())) / 1000);
+  return [p[1], p[0]];
+}
+
+function drawRoute(e) {
+  const r = routeMemo.get(callsign(e.data));
+  if (!r || !r.origin || !r.destination || !r.plausible) { map.getSource("route").setData(EMPTY); return; }
+  const o = [r.origin.latitude, r.origin.longitude], d = [r.destination.latitude, r.destination.longitude];
+  map.getSource("route").setData({ type: "FeatureCollection", features: [
+    { type: "Feature", properties: { part: "done" }, geometry: { type: "LineString", coordinates: greatCircle(o, e.pos) } },
+    { type: "Feature", properties: { part: "todo" }, geometry: { type: "LineString", coordinates: greatCircle(e.pos, d) } },
+  ] });
+}
+
+// ================= data loading =================
+async function load() {
+  try {
+    const res = await fetch("/api/aircraft", { cache: "no-store" });
+    const data = await res.json();
+    serverOffset = data.now - Date.now() / 1000;
+    recentEvents = data.recent || [];
+    routeCodes = data.routes || {};
+    const seen = new Set();
+    const live = new Set(data.aircraft.map(p => p.hex));
+    for (const p of [...data.aircraft, ...(data.parked || []).filter(p => !live.has(p.hex))]) {
+      seen.add(p.hex);
+      let e = planes.get(p.hex);
+      if (!e) { e = { data: p, trail: [] }; planes.set(p.hex, e); }
+      if (p.track == null) p.track = p.true_heading ?? p.mag_heading ?? (e.data && e.data.track);   // parked planes often only report heading
+      if (p.flight) p.flight = p.flight.replace(/@/g, "").trim();
+      const last = e.trail[e.trail.length - 1];
+      if (!last || last[0] !== p.lat || last[1] !== p.lon) {
+        e.trail.push([p.lat, p.lon]);
+        if (e.trail.length > 600) e.trail.shift();
+      }
+      // fresh report: remember how far off our estimate was, then glide that difference away
+      const shown = e.pos, shownAlt = e.alt;
+      e.data = p;
+      if (shown && isFinite(shown[0])) {
+        const [np, na] = predicted(p);
+        const off = [shown[0] - np[0], shown[1] - np[1], (shownAlt || 0) - na];
+        e.off = distKm(shown[0], shown[1], np[0], np[1]) < 3 && Math.abs(off[2]) < 3000 ? off : [0, 0, 0];
+      }
+    }
+    for (const hex of [...planes.keys()]) if (!seen.has(hex)) { planes.delete(hex); if (selected === hex) deselect(); }
+    document.getElementById("dot").className = "dot " + (data.aircraft.length ? "live" : "");
+    document.getElementById("statText").textContent = data.aircraft.length
+      ? `${data.aircraft.length} planes tracked live${data.last_error ? " · some regions failed" : ""}`
+      : (data.cycles ? "No planes received yet" : "Scanning India… (about 20 s)");
+    renderList();
+    if (selected) renderDetail();
+  } catch (err) {
+    document.getElementById("dot").className = "dot err";
+    document.getElementById("statText").textContent = "Can't reach the server. Is server.py running?";
+  }
+}
+
+const standKeys = new Set();
+function addStands(list) {
+  let added = 0;
+  for (const s of list) {
+    s.ref = String(s.ref || "").replace(/^(gate|stand)\s+/i, "").trim();
+    const key = `${s.kind}|${s.ref}|${s.lat.toFixed(4)}|${s.lon.toFixed(4)}`;
+    if (standKeys.has(key)) continue;
+    standKeys.add(key); stands.push(s); added++;
+  }
+  if (!added) return;
+  map.getSource("stands").setData({ type: "FeatureCollection", features: stands.map(s => ({
+    type: "Feature", properties: { ref: s.ref, kind: s.kind }, geometry: { type: "Point", coordinates: [s.lon, s.lat] } })) });
+  renderList();
+}
+async function maybeLoadStands() {
+  if (map.getZoom() < 12) return;
+  // gates that come with the map tiles
+  addStands(map.querySourceFeatures("openmaptiles", { sourceLayer: "aeroway", filter: ["==", ["get", "class"], "gate"] })
+    .filter(f => f.geometry.type === "Point" && f.properties.ref)
+    .map(f => ({ kind: "gate", ref: f.properties.ref, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] })));
+  // plus aircraft parking stands from OpenStreetMap (via our server, cached)
+  const c = map.getCenter();
+  for (const a of AIRPORTS) {
+    if (standsLoaded.has(a.code) || distKm(c.lat, c.lng, a.lat, a.lon) > 15) continue;
+    standsLoaded.add(a.code);
+    try {
+      const { stands: s } = await (await fetch(`/api/stands/${a.code}?lat=${a.lat}&lon=${a.lon}`)).json();
+      if (!s) { setTimeout(() => standsLoaded.delete(a.code), 30000); continue; }   // servers busy: retry later
+      addStands(s);
+    } catch { standsLoaded.delete(a.code); }
+  }
+}
+
+async function loadFlightInfo(hex) {
+  const e = planes.get(hex); if (!e) return;
+  const cs = (e.data.flight || "").trim();
+  const jobs = [];
+  if (cs && !routeMemo.has(cs)) jobs.push(fetch(`/api/route/${encodeURIComponent(cs)}`).then(r => r.json()).then(({ route }) => {
+    if (route && route.origin && route.destination) {
+      const o = route.origin, d = route.destination, pos = e.pos || [e.data.lat, e.data.lon];
+      const direct = distKm(o.latitude, o.longitude, d.latitude, d.longitude);
+      const via = distKm(o.latitude, o.longitude, pos[0], pos[1]) + distKm(pos[0], pos[1], d.latitude, d.longitude);
+      route.plausible = via <= direct * 1.25 + 80;   // route databases can be out of date
+    }
+    routeMemo.set(cs, route);
+  }).catch(() => {}));
+  if (!infoMemo.has(hex)) jobs.push(fetch(`/api/info/${hex}`).then(r => r.json()).then(({ info }) => infoMemo.set(hex, info)).catch(() => {}));
+  if (!photoMemo.has(hex)) jobs.push(fetch(`https://api.planespotters.net/pub/photos/hex/${hex}`).then(r => r.json())
+    .then(j => photoMemo.set(hex, (j.photos || [])[0] || null)).catch(() => photoMemo.set(hex, null)));
+  await Promise.all(jobs);
+  if (selected === hex) renderDetail();
+}
+
+// ================= selection =================
+function select(hex, fromMap) {
+  selected = hex;
+  const e = planes.get(hex); if (!e) return;
+  const pos = e.pos || [e.data.lat, e.data.lon];
+  if (!fromMap) map.flyTo({ center: [pos[1], pos[0]], zoom: Math.max(map.getZoom(), 8), duration: 1200 });
+  renderDetail();
+  loadFlightInfo(hex);
+}
+function deselect() {
+  selected = null; following = false;
+  for (const id of ["trail", "route", "stalk"]) map.getSource(id) && map.getSource(id).setData(EMPTY);
+  document.getElementById("detail").className = "";
+}
+function nearestAirport(lat, lon) {
+  let best = null, bd = Infinity;
+  for (const a of AIRPORTS) { const d = distKm(lat, lon, a.lat, a.lon); if (d < bd) { bd = d; best = a; } }
+  return [best, bd];
+}
+function flightPhase(e) {
+  const p = e.data;
+  if (onGround(p)) return groundStatus(e).text;
+  const vr = p.baro_rate || 0, alt = +p.alt_baro || 0;
+  if (vr > 300) return alt < 10000 ? "Taking off / climbing" : "Climbing";
+  if (vr < -300) return alt < 10000 ? "On approach" : "Descending";
+  return alt > 20000 ? "Cruising" : "Level flight";
+}
+function view3d() {
+  const e = planes.get(selected); if (!e) return;
+  following = true;
+  map.flyTo({ center: [e.pos[1], e.pos[0]], zoom: onGround(e.data) ? 17 : e.alt > 15000 ? 12.5 : 14.5, pitch: 65,
+              bearing: (e.data.track || 0) - 30, duration: 2000 });
+  renderDetail();
+}
+
+function renderDetail() {
+  const e = planes.get(selected); if (!e) return;
+  const p = e.data, cs = callsign(p), pos = e.pos || [p.lat, p.lon];
+  const route = routeMemo.get((p.flight || "").trim()), info = infoMemo.get(selected), photo = photoMemo.get(selected);
+  const loading = !routeMemo.has((p.flight || "").trim()) && (p.flight || "").trim();
+  const airline = route && route.airline ? route.airline.name : (info && info.registered_owner) || "";
+  const iata = route && route.callsign_iata && route.callsign_iata !== cs ? route.callsign_iata : "";
+
+  // route block
+  let routeHtml;
+  if (route && route.origin && route.destination) {
+    const o = route.origin, d = route.destination;
+    const total = distKm(o.latitude, o.longitude, d.latitude, d.longitude);
+    const left = distKm(pos[0], pos[1], d.latitude, d.longitude);
+    const done = Math.max(0, Math.min(1, 1 - left / total));
+    const eta = p.gs > 50 && !onGround(p) ? left / (p.gs * 1.852) : null;
+    routeHtml = `<div class="route">
+      <div class="ends">
+        <div class="end"><div class="code">${esc(o.iata_code || o.icao_code)}</div><div class="city">${esc(o.municipality)}, ${esc(o.country_name)}<br>${esc(o.name)}</div></div>
+        <div class="arrow">✈</div>
+        <div class="end r"><div class="code">${esc(d.iata_code || d.icao_code)}</div><div class="city">${esc(d.municipality)}, ${esc(d.country_name)}<br>${esc(d.name)}</div></div>
+      </div>
+      ${route.plausible ? `<div class="bar"><i style="width:${done * 100}%"></i><b style="left:${done * 100}%">✈</b></div>
+      <div class="meta"><span>${onGround(p) && done < .5 ? "Not departed yet" : Math.round(Math.max(0, total - left)).toLocaleString() + " km flown"}</span><span>${onGround(p) && done > .5 ? "Landed" : Math.round(Math.min(total, left)).toLocaleString() + " km to go"}</span></div>
+      ${eta != null ? `<div class="meta" style="margin-top:4px"><span>Est. arrival in ${fmtDur(eta)}</span><span>≈ ${fmtTime(new Date(Date.now() + eta * 3600e3))} your time</span></div>` : ""}`
+      : `<div class="warn">⚠ This route doesn't match where the plane is, so the database entry may be out of date.</div>`}
+    </div>`;
+  } else if (loading) {
+    routeHtml = `<div class="route muted">Looking up route…</div>`;
+  } else {
+    routeHtml = `<div class="route muted">Route not found for this flight (private, military or not in the database).</div>`;
+  }
+
+  // aircraft block
+  const photoHtml = photo && photo.thumbnail_large ? `
+    <a class="photo" href="${esc(photo.link)}" target="_blank" rel="noopener"><img src="${esc(photo.thumbnail_large.src)}" alt="Photo of ${esc(p.r || cs)}"></a>
+    <div class="credit">Photo © ${esc(photo.photographer)} · <a href="${esc(photo.link)}" target="_blank" rel="noopener">Planespotters.net</a></div>` : "";
+  const [apt, aptD] = nearestAirport(pos[0], pos[1]);
+  const vs = p.baro_rate ? `${p.baro_rate > 0 ? "▲" : "▼"} ${Math.abs(p.baro_rate).toLocaleString()} ft/min` : "Level";
+  const typeName = info ? [info.manufacturer, info.type].filter(Boolean).join(" ") : (p.desc || p.t || "Unknown");
+
+  const el = document.getElementById("detail");
+  el.className = "show";
+  el.innerHTML = `
+    <div class="d-head">
+      <div><h2>${esc(cs)}${iata ? ` <span class="muted" style="font-size:14px;font-weight:400">${esc(iata)}</span>` : ""}</h2>
+      <div class="sub">${esc(airline || "Unknown operator")}${route && route.airline && route.airline.country ? " · " + esc(route.airline.country) : ""}</div></div>
+      <button class="close" onclick="deselect()">✕</button>
+    </div>
+    ${routeHtml}
+    <div class="btns">
+      <button onclick="view3d()">🛩 3D view</button>
+      <button class="${following ? "on" : ""}" onclick="toggleFollow()">${following ? "Following ✓" : "Follow"}</button>
+      <button onclick="fitRoute()">Show whole route</button>
+    </div>
+    <div class="section"><h3>Live</h3><div class="grid">
+      <div><span>Status</span>${esc(flightPhase(e))}</div>
+      <div><span>Altitude</span>${fmtAlt(p.alt_baro)}</div>
+      <div><span>Ground speed</span>${p.gs ? Math.round(p.gs) + " kt · " + Math.round(p.gs * 1.852) + " km/h" : "—"}</div>
+      <div><span>Climb / descent</span>${vs}</div>
+      <div><span>Heading</span>${p.track != null ? Math.round(p.track) + "°" : "—"}</div>
+      <div><span>Squawk</span>${esc(p.squawk || "—")}${p.emergency && p.emergency !== "none" ? ` <span class="tag" style="background:#5a1f1f">${esc(p.emergency)}</span>` : ""}</div>
+      <div><span>Nearest airport</span>${apt.code} · ${Math.round(aptD)} km</div>
+      <div><span>Position</span>${pos[0].toFixed(3)}, ${pos[1].toFixed(3)}</div>
+    </div></div>
+    ${photoHtml}
+    <div class="section"><h3>Aircraft</h3><div class="grid">
+      <div style="grid-column:1/-1"><span>Type</span>${esc(typeName)}</div>
+      <div><span>Registration</span>${esc((info && info.registration) || p.r || "—")}</div>
+      <div><span>ICAO type code</span>${esc((info && info.icao_type) || p.t || "—")}</div>
+      <div><span>Owner</span>${esc((info && info.registered_owner) || p.ownOp || "—")}</div>
+      <div><span>Country of registration</span>${esc((info && info.registered_owner_country_name) || "—")}</div>
+      <div><span>Mode-S hex</span>${esc(p.hex.toUpperCase())}</div>
+      <div><span>Size (approx.)</span>${planeSize(p)[0]} m long · ${planeSize(p)[1]} m wingspan</div>
+    </div></div>`;
+}
+function toggleFollow() {
+  following = !following;
+  const e = planes.get(selected);
+  if (following && e) map.easeTo({ center: [e.pos[1], e.pos[0]], zoom: Math.max(map.getZoom(), 8) });
+  renderDetail();
+}
+function fitRoute() {
+  const e = planes.get(selected); if (!e) return;
+  following = false;
+  const r = routeMemo.get((e.data.flight || "").trim());
+  const pts = [e.pos];
+  if (r && r.origin && r.plausible) pts.push([r.origin.latitude, r.origin.longitude], [r.destination.latitude, r.destination.longitude]);
+  else pts.push(...e.trail);
+  const lats = pts.map(p => p[0]), lons = pts.map(p => p[1]);
+  map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
+    { padding: 80, pitch: 0, bearing: 0, maxZoom: 10, duration: 1500 });
+  renderDetail();
+}
+
+// ================= sidebar =================
+function planesNear(a) {
+  const out = [];
+  for (const [hex, e] of planes) {
+    const p = e.data, pos = e.pos || [p.lat, p.lon];
+    const d = distKm(a.lat, a.lon, pos[0], pos[1]);
+    const alt = onGround(p) ? 0 : +p.alt_baro;
+    if (d <= NEAR_KM && alt <= NEAR_MAX_FT) out.push({ hex, e, d });
+  }
+  return out.sort((x, y) => (onGround(y.e.data) - onGround(x.e.data)) || x.d - y.d);
+}
+function openAirport(a) {
+  currentAirport = a; tab = "airports"; following = false;
+  aptTab = [...planes.values()].some(e => onGround(e.data) && !isVehicle(e.data) &&
+    distKm(a.lat, a.lon, e.data.lat, e.data.lon) < 6) ? "ground" : "arrivals";
+  setTabs();
+  map.flyTo({ center: [a.lon, a.lat], zoom: 14.3, pitch: 62, bearing: -25, duration: 2500 });
+  renderList();
+}
+function setTabs() { document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab)); }
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => { tab = b.dataset.tab; currentAirport = null; setTabs(); renderList(); });
+document.getElementById("search").addEventListener("input", () => {
+  if (document.getElementById("search").value) { tab = "planes"; currentAirport = null; setTabs(); }
+  renderList();
+});
+
+function planeRow(hex, e, extra, sub) {
+  const p = e.data, gs = groundStatus(e);
+  const status = gs ? `<span class="tag ${gs.kind}">${esc(gs.text)}</span>` : fmtAlt(p.alt_baro);
+  return `<div class="row" onclick="select('${hex}')">
+    <div><b>${esc(callsign(p))}</b><small>${esc(p.t || "?")} · ${esc(p.r || "")}${sub ? " · " + esc(sub) : ""}</small></div>
+    <div class="pill">${status}<br>${extra || (p.gs ? Math.round(p.gs * 1.852) + " km/h" : "")}</div></div>`;
+}
+// ---------- airport board: arrivals, departures, on ground ----------
+let aptTab = "ground";
+const isVehicle = p => String(p.category || "").startsWith("C") || !p.t;
+const kmTxt = d => d < 1 ? Math.round(d * 1000) + " m" : Math.round(d) + " km";
+const evTime = r => fmtTime(new Date((r.time - serverOffset) * 1000));
+function eventRow(r, label) {
+  const live = planes.has(r.hex);
+  return `<div class="row" ${live ? `onclick="select('${r.hex}')"` : `style="cursor:default"`}>
+    <div><b>${esc(r.cs)}</b><small>${esc(r.t || "?")} · ${esc(r.r || "")}</small></div>
+    <div class="pill"><span class="tag ${r.kind === "landed" ? "park" : "air"}">${label} ${evTime(r)}</span><br>
+    <span class="wrap">${r.inferred ? "signal lost on final approach" : ago(serverNow() - r.time)}</span></div></div>`;
+}
+function airportBoard(a) {
+  const pos = e => e.pos || [e.data.lat, e.data.lon];
+  const all = [...planes.entries()].map(([hex, e]) => ({ hex, e, d: distKm(a.lat, a.lon, ...pos(e)) }));
+  const ground = all.filter(x => onGround(x.e.data) && x.d < 6 && !isVehicle(x.e.data)).sort((x, y) => x.d - y.d);
+  const liveGround = ground.filter(x => !x.e.data.memory).length;
+  const air = all.filter(x => !onGround(x.e.data));
+  const rc = x => routeCodes[callsign(x.e.data)];
+  const ev = recentEvents.filter(r => r.apt === a.code).sort((x, y) => y.time - x.time);
+
+  // arriving: route says it's coming here, or it's low, close and descending
+  const inbound = air.filter(x => (rc(x) && rc(x)[1] === a.code && rc(x)[0] !== a.code) ||
+      (!rc(x) && x.d < 40 && (x.e.data.baro_rate || 0) < -200 && +x.e.data.alt_baro < 10000))
+    .sort((x, y) => x.d - y.d);
+  // departing: route says it left from here and it's still nearby, climbing
+  const outbound = air.filter(x => rc(x) && rc(x)[0] === a.code && x.d < 400).sort((x, y) => x.d - y.d);
+  const waiting = ground.filter(x => { const s = groundStatus(x.e); return s && (s.kind === "board" || /runway/.test(s.text)); });
+
+  let body = "";
+  if (aptTab === "arrivals") {
+    body += `<div class="grp">In the air, coming to ${a.code} (${inbound.length})</div>`;
+    body += inbound.length ? inbound.map(x => {
+      const p = x.e.data, eta = p.gs > 50 ? x.d / (p.gs * 1.852) : null;
+      return planeRow(x.hex, x.e, `${kmTxt(x.d)} · ${eta != null ? "≈ " + fmtDur(eta) : ""}`, rc(x) ? `from ${rc(x)[0]}` : "descending nearby");
+    }).join("") : `<div class="empty">No inbound flights tracked right now.</div>`;
+    const landed = ev.filter(r => r.kind === "landed");
+    body += `<div class="grp">Landed in the last 3 hours (${landed.length})</div>`;
+    body += landed.length ? landed.map(r => eventRow(r, "Landed")).join("") : `<div class="empty">No landings seen yet. They appear here as they happen while this page is running.</div>`;
+  } else if (aptTab === "departures") {
+    body += `<div class="grp">On the ground, about to leave (${waiting.length})</div>`;
+    body += waiting.length ? waiting.map(x => planeRow(x.hex, x.e, kmTxt(x.d))).join("") : `<div class="empty">No departing planes seen on the ground.</div>`;
+    body += `<div class="grp">Took off from ${a.code}, still climbing out (${outbound.length})</div>`;
+    body += outbound.length ? outbound.map(x => planeRow(x.hex, x.e, `${kmTxt(x.d)} away`, `to ${rc(x)[1]}`)).join("") : `<div class="empty">None right now.</div>`;
+    const dep = ev.filter(r => r.kind === "departed");
+    if (dep.length) body += `<div class="grp">Take-offs seen in the last 3 hours (${dep.length})</div>` + dep.map(r => eventRow(r, "Took off")).join("");
+  } else {
+    const groups = { taxi: [], board: [], park: [], mem: [] };
+    for (const x of ground) groups[groundStatus(x.e).kind].push(x);
+    const sect = (k, title) => groups[k].length ? `<div class="grp">${title} (${groups[k].length})</div>` + groups[k].map(x => planeRow(x.hex, x.e, kmTxt(x.d))).join("") : "";
+    body += sect("taxi", "Taxiing") + sect("board", "Boarding / waiting to depart") + sect("park", "Parked at gates and stands") +
+            sect("mem", "Parked, transponder switched off (last known spot)");
+    if (!ground.length) body += `<div class="empty">No planes seen on the ground here.</div>`;
+  }
+
+  const note = liveGround ? "" : `<div class="note">No receiver near ${a.code} can hear planes on the ground right now, so planes vanish just before landing.
+    Landings are worked out from the last signal, and parked planes show where they were last heard.</div>`;
+  const tabBtn = (k, label, n) => `<button class="${aptTab === k ? "on" : ""}" onclick="aptTab='${k}';renderList()">${label} ${n}</button>`;
+  return `<div class="row" onclick="currentAirport=null;renderList()">
+      <div><b>← ${a.code} · ${esc(a.city)}</b><small>${esc(a.name)}</small></div>
+      <div class="pill"><strong>${ground.length}</strong><br>on ground</div></div>
+    <div class="subtabs">${tabBtn("arrivals", "Arrivals", inbound.length)}${tabBtn("departures", "Departures", waiting.length + outbound.length)}${tabBtn("ground", "On ground", ground.length)}</div>
+    ${note}${body}`;
+}
+
+function renderList() {
+  const list = document.getElementById("list");
+  const q = document.getElementById("search").value.trim().toUpperCase();
+  if (tab === "airports" && currentAirport) {
+    list.innerHTML = airportBoard(currentAirport);
+  } else if (tab === "airports") {
+    const rows = AIRPORTS.map(a => ({ a, n: planesNear(a).length })).sort((x, y) => y.n - x.n || x.a.city.localeCompare(y.a.city));
+    list.innerHTML = rows.map(({ a, n }) => `<div class="row" onclick="openAirport(AIRPORTS.find(x=>x.code==='${a.code}'))">
+        <div><b>${a.code} · ${esc(a.city)}</b><small>${esc(a.name)}</small></div>
+        <div class="pill"><strong>${n}</strong><br>arriving / departing</div></div>`).join("");
+  } else {
+    let arr = [...planes.entries()];
+    if (q) arr = arr.filter(([, e]) => { const p = e.data; return [p.flight, p.r, p.t, p.hex, p.desc, p.ownOp].some(v => String(v || "").toUpperCase().includes(q)); });
+    arr.sort((x, y) => callsign(x[1].data).localeCompare(callsign(y[1].data)));
+    list.innerHTML = arr.length ? arr.slice(0, 300).map(([hex, e]) => planeRow(hex, e)).join("")
+      + (arr.length > 300 ? `<div class="empty">Showing 300 of ${arr.length}. Search to narrow down.</div>` : "")
+      : `<div class="empty">${q ? "No plane matches that search." : "Waiting for planes…"}</div>`;
+  }
+}
+renderList();
+</script>
+</body>
+</html>

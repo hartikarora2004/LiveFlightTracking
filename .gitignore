@@ -1,0 +1,14 @@
+# runtime caches written by server.py
+stands_cache.json
+activity_cache.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
